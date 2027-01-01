@@ -198,17 +198,43 @@ def 找底模(插件根, 模型根):
 
 
 
+def _解析版本元组(版本串):
+    import re
+    段 = re.findall(r"\d+", str(版本串 or ""))
+    return tuple(int(x) for x in 段[:3])
+
+
+def _版本够不够(模块对象, 最低版本):
+    if not 最低版本:
+        return True
+    当前 = _解析版本元组(getattr(模块对象, "__version__", ""))
+    if not 当前:
+        return True
+    return 当前 >= _解析版本元组(最低版本)
+
+
 def 确保依赖(额外=None):
     """首次运行时自动装依赖。返回 None 表示 OK，否则返回错误说明。"""
     缺 = []
     要查 = [
-        ("torch", "torch"),
-        ("PIL", "Pillow"), ("numpy", "numpy"), ("safetensors", "safetensors"), ("peft", "peft"),
+        ("torch", "torch>=2.7", "2.7"),
+        ("transformers", "transformers>=4.44", "4.44"),
+        ("einops", "einops", None),
+        ("scipy", "scipy", None),
+        ("PIL", "Pillow", None),
+        ("numpy", "numpy", None),
+        ("safetensors", "safetensors", None),
+        ("peft", "peft", None),
     ] + list(额外 or [])
-    for 模块, 包 in 要查:
+    for 项 in 要查:
+        模块, 包 = 项[0], 项[1]
+        最低版本 = 项[2] if len(项) > 2 else None
         try:
-            __import__(模块)
+            已装 = __import__(模块)
         except ImportError:
+            缺.append(包)
+            continue
+        if not _版本够不够(已装, 最低版本):
             缺.append(包)
     if not 缺:
         return None
@@ -598,116 +624,3 @@ def 刷白背景(图, 阈值=42):
     # 现在改成「按亮度判断」：底色够亮（不是深色画底、也不是深藏青裙子那种暗色）就刷，
     # 颜色靠泛洪阈值兜住——实测蓝灰底(140,160,200)和藏青裙(30,40,80)、蓝发(60,90,170)
     # 的通道差都大于阈值，刷不到人物身上。
-    亮度 = float(0.299 * 中位[0] + 0.587 * 中位[1] + 0.114 * 中位[2])
-    if 亮度 < 95:
-        return 图
-
-    def 纯色(x, y, r=4, tol=12):
-        x0, y0 = max(0, x - r), max(0, y - r)
-        块 = 数组[y0:y + r + 1, x0:x + r + 1].reshape(-1, 3).astype(np.float32)
-        return 块.std(axis=0).max() < tol
-
-    点们 = [(1, 1), (w - 2, 1), (1, h - 2), (w - 2, h - 2)]
-    for t in (0.25, 0.5, 0.75):
-        x, y = int(w * t), int(h * t)
-        点们 += [(x, 2), (x, h - 3), (2, y), (w - 3, y)]
-
-    刷 = 图.copy()
-    for 点 in 点们:
-        if not 纯色(*点):
-            continue
-        try:
-            ImageDraw.floodfill(刷, 点, (255, 255, 255), thresh=int(阈值))
-        except Exception:
-            pass
-    后 = np.array(刷)
-    if float((后.min(axis=2) >= 250).mean()) > 0.92:
-        return 图  # 吃太多，撤回
-    return 刷
-
-
-def 贴字(图, 文本, 字体路径="", 字号比=0.078, 描边比=0.10):
-    """深藏青字 + 白描边，写在下方，不扩画布、不垫白块。
-
-    字体路径/字号比/描边比是从插件设置页传进来的（2026-11-11 她加的可调项），
-    不传就用默认值，老调用方式（贴字(图, 文本)）行为不变。
-    """
-    from PIL import ImageDraw, ImageFont
-    图 = 图.convert("RGBA")
-    宽, 高 = 图.size
-    字号 = max(16, int(宽 * float(字号比 or 0.078)))
-    字体 = _找字体(字体路径)
-    if 字体 is None:
-        return 图.convert("RGB")
-    f = ImageFont.truetype(字体, 字号)
-    d = ImageDraw.Draw(图)
-    bb = d.textbbox((0, 0), 文本, font=f)
-    for _ in range(6):
-        if bb[2] - bb[0] <= 宽 * 0.86:
-            break
-        字号 = int(字号 * 0.9)
-        f = ImageFont.truetype(字体, 字号)
-        bb = d.textbbox((0, 0), 文本, font=f)
-    x = (宽 - (bb[2] - bb[0])) // 2 - bb[0]
-    y = int(高 * 0.845) - bb[1]
-    d.text((x, y), 文本, font=f, fill=(30, 42, 96, 255),
-           stroke_width=max(2, int(字号 * float(描边比 or 0.10))), stroke_fill=(255, 255, 255, 255))
-    return 图.convert("RGB")
-
-
-def _找字体(指定=""):
-    候选 = []
-    if 指定:
-        候选.append(指定)
-    候选 += [
-        "C:/Windows/Fonts/msyhbd.ttc", "C:/Windows/Fonts/msyh.ttc",
-        "/System/Library/Fonts/PingFang.ttc",
-        "/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc",
-        "/usr/share/fonts/truetype/noto/NotoSansCJK-Bold.ttc",
-    ]
-    for p in 候选:
-        if os.path.exists(p):
-            return p
-    return None
-
-
-if __name__ == "__main__":
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--action", default="")
-    ap.add_argument("--count", type=int, default=1)
-    ap.add_argument("--size", type=int, default=832)
-    ap.add_argument("--out", required=True)
-    ap.add_argument("--text", default="")
-    ap.add_argument("--dim", type=float, default=0.96)
-    ap.add_argument("--seed", type=int, default=None)
-    # 一次加载模型、连着画多个动作：每个进程都要重新加载 7G 底模，单独跑一次就是一次加载
-    ap.add_argument("--actions", default="", help="用 | 分隔的多个动作，一次加载里连续出图")
-    ap.add_argument("--seed-step", type=int, default=7, help="多张时每张种子的步进，配合 --seed 做同提示词对照")
-    ap.add_argument("--base", default="", help="指定底图 png 的路径；不填 = 从插件自带的底图库随机抽一张")
-    ap.add_argument("--base-seed", default="", help="从底图库里挑指定种子那张（如 --base-seed 8123）；不填 = 随机")
-    ap.add_argument("--no-base", action="store_true", help="这次不用底图，纯 txt2img 从零画")
-    ap.add_argument("--steps", type=int, default=0, help="总步数，默认 20（底图已跑 2 步，实际采样 = 总步数-2）")
-    ap.add_argument("--no-text", action="store_true", help="只出图，不贴中文（插件设置页「要字」关掉时用）")
-    ap.add_argument("--font", default="", help="字体文件路径；留空用默认（雅黑粗体）")
-    ap.add_argument("--font-scale", type=float, default=0.078, help="字号占画面宽度的比例，默认 0.078")
-    ap.add_argument("--stroke", type=float, default=0.10, help="白描边粗细占字号的比例，默认 0.10")
-    a = ap.parse_args()
-    # 底图选择（2026-11-11）：默认从插件「底图库」随机抽一张 1 步底图接力出图；
-    # 测试时可以 --base 指定图片、--base-seed 指定种子、--no-base 关掉。
-    if a.no_base:
-        os.environ["DSH_DRAW_NO_BASE"] = "1"
-    if a.base_seed:
-        os.environ["DSH_DRAW_BASE_SEED"] = str(a.base_seed)
-    if a.steps:
-        os.environ["DSH_DRAW_STEPS"] = str(a.steps)
-    if a.actions:
-        码 = 0
-        # 动作里本身有逗号，所以优先用 | 分隔；没写 | 才退回逗号
-        分隔符 = "|" if "|" in a.actions else ","
-        for 序, 一个 in enumerate([x.strip() for x in a.actions.split(分隔符) if x.strip()]):
-            这种子 = None if a.seed is None else a.seed + 序 * a.seed_step
-            码 = 出图(一个, max(1, min(5, a.count)), a.size, a.out, a.dim, a.text, 这种子, a.base or None,
-                     a.font or "", a.font_scale, a.stroke, a.no_text) or 码
-        sys.exit(码)
-    sys.exit(出图(a.action, max(1, min(5, a.count)), a.size, a.out, a.dim, a.text, a.seed, a.base or None,
-                 a.font or "", a.font_scale, a.stroke, a.no_text))
